@@ -117,6 +117,40 @@ delayed.ScheduleChange("map:de_dust2", 3, "admin");
 Check(delayedCore.Scheduler.Work[0].Seconds == 3, "Administrator countdown can independently remain three seconds");
 delayedCore.Scheduler.RunNext();
 Check(delayedCore.Engine.Commands.Last() == "changelevel de_dust2", "Installed administrator map switches at its countdown deadline");
+var forceCore = new FakeCore();
+using var force = new MapManagerService(forceCore, new MapManagerSettings(),
+    [new ConfiguredMap { WorkshopId = "789" }, new ConfiguredMap { MapName = "de_dust2" }]);
+force.ScheduleChange("workshop:789", 0, "rtv");
+var existing = forceCore.Scheduler.Work.Single().Token;
+var noticed = false;
+force.MapChangeControlChanged += (_, _) =>
+{
+    if (force.GetChangeState() is { IsForced: true, Source: "admin:123" }) noticed = true;
+};
+Check(force.ForceChange("missing", "admin:123").Status == MapChangeRequestStatus.MapNotFound
+    && !noticed && !existing.IsCancellationRequested, "Unknown force target leaves existing requests intact");
+Check(force.ForceChange("workshop:789", "admin:123").Status == MapChangeRequestStatus.DownloadAlreadyPending
+    && noticed && !existing.IsCancellationRequested && forceCore.Engine.Commands.Count == 1,
+    "Same-map takeover notifies RTV, transfers ownership and keeps the download");
+Check(force.RequestChange("map:de_dust2").Status == MapChangeRequestStatus.Busy,
+    "An ordinary request cannot replace a forced download");
+force.SetChangesPaused(true, "Owner");
+forceCore.Scheduler.Work.Clear();
+Check(force.ForceChange("workshop:789", "admin:123").Status == MapChangeRequestStatus.DownloadStarted
+    && force.RequestChange("map:de_dust2").Status == MapChangeRequestStatus.Paused,
+    "Only forced changes can start during a pause");
+forceCore.Event.Downloaded("789");
+forceCore.Scheduler.RunNext();
+forceCore.Scheduler.RunNext();
+Check(forceCore.Engine.Commands.Last() == "host_workshop_map 789"
+    && force.GetChangeState() is { IsPaused: true, IsForced: false, PendingMap: null },
+    "Forced completion preserves pause until map unload");
+force.ForceChange("workshop:789", "admin:123");
+force.SetChangesPaused(false, "Owner");
+Check(force.GetChangeState() is { IsForced: true, IsPaused: false, IsDownloading: true },
+    "Resuming ordinary requests does not cancel an ongoing forced download");
+forceCore.Event.Unload();
+Check(force.GetChangeState() is { IsForced: false, PendingMap: null }, "Unloading invalidates the forced request");
 Console.WriteLine($"Passed {checks} shared map change checks.");
 void Check(bool condition, string message)
 {

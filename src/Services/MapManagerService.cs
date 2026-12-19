@@ -84,8 +84,11 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         {
             if (_gate.State.IsPaused == paused) return;
             var cancelled = _gate.Pause(paused, actor);
-            _changeTimer?.Cancel(); _changeTimer = null;
-            ClearPendingWorkshopChange();
+            if (paused)
+            {
+                _changeTimer?.Cancel(); _changeTimer = null;
+                ClearPendingWorkshopChange();
+            }
             if (cancelled is not null) RaiseProgress(cancelled, MapChangeProgress.Cancelled);
         }
         _logger.LogInformation("[sws2-cs2mapmanager] Map changes paused={Paused} by {Actor}", paused, actor);
@@ -93,6 +96,34 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
     }
 
     public MapChangeRequestResult RequestChange(string mapId) => ScheduleChange(mapId, 0, "plugin");
+
+    public MapChangeRequestResult ForceChange(string mapId, string source)
+    {
+        lock (_sync)
+        {
+            if (_disposed) return new(MapChangeRequestStatus.Failed, Error: "Map manager is unloading.");
+            if (!_maps.TryGetValue(mapId?.Trim() ?? "", out var target)) return new(MapChangeRequestStatus.MapNotFound);
+
+            // Reuse the existing poller and completion notification when only the owner changes.
+            if (_pendingWorkshopChange is { } download
+                && download.Map.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _gate.TakeOverDownload(source);
+                RaiseControlChanged();
+                return new(MapChangeRequestStatus.DownloadAlreadyPending, target);
+            }
+
+            // Claim the slot before notifying consumers so even a reentrant ordinary request cannot take it.
+            var oldTarget = _gate.Cancel();
+            _changeTimer?.Cancel();
+            _changeTimer = null;
+            ClearPendingWorkshopChange();
+            _gate.Begin(target, 0, source, out var request, force: true);
+            if (oldTarget is not null) RaiseProgress(oldTarget, MapChangeProgress.Cancelled);
+            RaiseControlChanged();
+            return ExecuteScheduled(request);
+        }
+    }
 
     public MapChangeRequestResult ScheduleChange(string mapId, int delaySeconds, string source)
     {
@@ -538,13 +569,12 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
                 }
 
                 _pendingWorkshopChange = null;
+                _gate.Finish(pending.Request);
+                Fail(
+                    pending.Map,
+                    MapChangeRequestStatus.Failed,
+                    $"Workshop download timed out after {pending.TimeoutSeconds} seconds.");
             }
-
-            _gate.Finish(pending.Request);
-            Fail(
-                pending.Map,
-                MapChangeRequestStatus.Failed,
-                $"Workshop download timed out after {pending.TimeoutSeconds} seconds.");
             return;
         }
 
@@ -559,6 +589,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         PendingWorkshopChange? cancelled;
         lock (_sync)
         {
+            _gate.Cancel();
             _gate.Pause(false, "map unload");
             _changeTimer?.Cancel(); _changeTimer = null;
             cancelled = _pendingWorkshopChange;

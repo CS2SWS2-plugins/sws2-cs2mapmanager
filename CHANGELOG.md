@@ -4,6 +4,8 @@
 
 ### Cancellable map changes
 
+- Add `ForceChange` and `IsForced` to replace pending changes during a pause, reuse same-map downloads and invalidate old callbacks. Upgrade admin and rockthevote together with mapmanager.
+
 - Centralize countdowns, cancellation and temporary pause/resume in the shared map service. Expose pending state and control notifications.
 - Guard all delayed and download callbacks by request identity, isolate consumer failures and clear requests when configuration or scheduling fails.
 - Add shared-service regression checks for cancellation, pause, downloads and stale callbacks.

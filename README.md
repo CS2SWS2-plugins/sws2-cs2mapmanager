@@ -115,7 +115,9 @@ SwiftlyS2 的共享地图目录与换图服务。管理员选图、玩家 `!yd` 
 3. 本地或已安装地图在到期后执行换图。缺失工坊地图在到期后才发起下载，下载完成后自动切换。
 4. 管理员可用 `!cancelmap` 取消本次、`!pausemaps` 暂停、`!resumemaps` 恢复。需要 admin 的 `sws2.admin.map.control`；无 admin 时其他消费者仍可调用共享 API。
 
-取消会清空 RTV 同意票及活跃选图面板，即使尚未创建换图倒计时也会通知 RTV。暂停还会拒绝新的托管换图。恢复不复活旧任务，玩家需要重新投票；RTV 保留预定地图。暂停在地图卸载、插件卸载或重启后重置。
+取消会清空 RTV 同意票及活跃选图面板，即使尚未创建换图倒计时也会通知 RTV。暂停还会拒绝新的普通换图。恢复不复活旧任务，玩家需要重新投票；RTV 保留预定地图。暂停在地图卸载、插件卸载或重启后重置。
+
+管理员使用 `!map <完整地图名>` 时，只需 `sws2.admin.map` 即可在暂停期间强制换图。命令清空预定和投票，替换旧倒计时和下载后的自动换图。同一张图正在下载时复用下载，连续执行时以最后一个有效目标为准。
 
 一次只接受一个托管换图流程。取消能阻止倒计时或下载完成后的自动切换，不能撤回已经发给引擎的命令；Steam 下载本身也可能继续完成。原始控制台 `changelevel` / `host_workshop_map` 或绕过本服务的插件不在控制范围内。
 
@@ -153,11 +155,12 @@ SwiftlyS2 的共享地图目录与换图服务。管理员选图、玩家 `!yd` 
 | `GetMaps()` | 按配置顺序读取 `MapInfo`，包含稳定 `Id` 和四类可空评分 |
 | `ScheduleChange(mapId, delaySeconds, source)` | 在游戏线程创建可取消换图，延迟限制为 0–300 秒 |
 | `RequestChange(mapId)` | 立即请求；同样遵守暂停和忙碌状态 |
-| `GetChangeState()` | 查询暂停人、待切地图、来源、到期时间和下载状态 |
+| `ForceChange(mapId, source)` | 立即接管换图，允许跳过暂停，调用方负责校验权限 |
+| `GetChangeState()` | 查询暂停人、待切地图、来源、到期时间、下载状态和强制换图标记 `IsForced` |
 | `CancelPendingChange()` | 取消倒计时及下载后的自动切换，通知消费者清理投票 |
 | `SetChangesPaused(paused, actor)` | 暂停或恢复接受托管换图 |
 | `MapChangeProgressed` | 倒计时、下载、发出换图、失败、取消事件 |
-| `MapChangeControlChanged` | 取消/暂停/恢复控制变更通知 |
+| `MapChangeControlChanged` | 取消、暂停、恢复及强制接管通知 |
 
 `MapInfo.CkzNubTier`、`CkzProTier`、`VnlNubTier`、`VnlProTier` 是独立可空整数。旧 `CkzTier` / `VnlTier` 仅保留旧数据；原四参数构造函数仍兼容。调用和游戏相关处理在游戏线程进行。
 
