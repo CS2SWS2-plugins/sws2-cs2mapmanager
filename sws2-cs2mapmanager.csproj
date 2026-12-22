@@ -29,6 +29,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="shared/**/*.cs" />
     <Compile Remove="contracts\**\*.cs" />
     <Compile Remove="tests\**\*.cs" />
   </ItemGroup>

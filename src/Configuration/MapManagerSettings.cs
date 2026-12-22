@@ -8,6 +8,10 @@ public sealed class MapManagerSettings
 {
     public bool Debug { get; set; }
 
+    public bool WorkshopSearchEnabled { get; set; } = true;
+    public int WorkshopSearchCooldownSeconds { get; set; } = 3;
+    public int WorkshopMaxSizeMB { get; set; } = 1024;
+
     public MapCatalogSettings Maps { get; set; } = new();
 }
 

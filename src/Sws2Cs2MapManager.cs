@@ -37,7 +37,7 @@ public partial class Sws2Cs2MapManager : BasePlugin
         var options = _provider.GetRequiredService<IOptionsMonitor<MapManagerSettings>>();
         var settings = options.CurrentValue;
         var configuredMaps = ConfiguredMapReader.ReadAvailable(_configPath, Core.Logger);
-        _maps = new MapManagerService(Core, settings, configuredMaps);
+        _maps = new MapManagerService(Core, settings, configuredMaps, new SteamWorkshopSource(Core));
         _settingsSubscription = options.OnChange(newSettings => Core.Scheduler.NextTick(() =>
         {
             var reloadedMaps = ConfiguredMapReader.ReadAvailable(_configPath, Core.Logger);

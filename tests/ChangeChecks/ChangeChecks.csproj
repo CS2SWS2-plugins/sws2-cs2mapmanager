@@ -4,6 +4,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../contracts/Sws2Cs2MapManager.Contracts.csproj" />
     <Compile Include="../../src/Services/MapChangeGate.cs" Link="MapChangeGate.cs" />
+    <Compile Include="../../src/Services/WorkshopSearch.cs" Link="WorkshopSearch.cs" />
     <Compile Include="../../src/Services/MapManagerService.cs" Link="MapManagerService.cs" />
     <Compile Include="../../src/Configuration/MapManagerSettings.cs" Link="MapManagerSettings.cs" />
   </ItemGroup>

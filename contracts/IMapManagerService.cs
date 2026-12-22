@@ -93,6 +93,13 @@ public sealed record MapChangeState(bool IsPaused, string? PausedBy, MapInfo? Pe
     public bool IsForced { get; init; }
 }
 
+/// <summary>Choice for a specific search. Pass the original choice back on click.</summary>
+public sealed record MapChoice(MapInfo Map, bool Configured, ulong AuthorId = 0, string? PreviewUrl = null);
+
+public enum SearchStatus { Success, LocalOnly, Unavailable, Busy, Invalid }
+
+public sealed record MapSearchResult(SearchStatus Status, IReadOnlyList<MapChoice> Choices);
+
 /// <summary>Shared map catalog and map-change service.</summary>
 public interface IMapManagerService
 {
@@ -104,6 +111,15 @@ public interface IMapManagerService
 
     /// <summary>Returns the configured map catalog in configuration order.</summary>
     IReadOnlyList<MapInfo> GetMaps();
+
+    /// <summary>Start on the game thread. Completion also runs there, including cache hits.</summary>
+    void SearchMaps(string query, int playerId, Action<MapSearchResult> completed);
+
+    /// <summary>Resolve a HUD click and admit a verified temporary entry for this map only.</summary>
+    MapInfo? SelectMap(MapChoice choice);
+
+    /// <summary>Look up a configured or selected temporary map, without adding it to the rotation.</summary>
+    MapInfo? FindMap(string id);
 
     event EventHandler? MapChangeControlChanged;
 

@@ -1,6 +1,9 @@
 {
   "sws2-cs2mapmanager": {
     "Debug": false,
+    "WorkshopSearchEnabled": true,
+    "WorkshopSearchCooldownSeconds": 3,
+    "WorkshopMaxSizeMB": 1024,
     "Maps": {
       "WorkshopDownloadCommand": "mm_download_addon",
       "WorkshopDownloadTimeoutSeconds": 600,
