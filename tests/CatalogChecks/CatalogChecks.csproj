@@ -9,5 +9,6 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../contracts/Sws2Cs2MapManager.Contracts.csproj" />
     <Compile Include="../../src/Configuration/MapManagerSettings.cs" Link="MapManagerSettings.cs" />
+    <Compile Include="../../src/Configuration/ConfiguredMapWriter.cs" Link="ConfiguredMapWriter.cs" />
   </ItemGroup>
 </Project>

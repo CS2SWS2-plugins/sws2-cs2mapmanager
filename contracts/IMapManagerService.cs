@@ -57,7 +57,8 @@ public enum MapChangeProgress
     ChangeIssued,
     Failed,
     CountdownStarted,
-    Cancelled
+    Cancelled,
+    WorkshopCommandIssued
 }
 
 /// <summary>Progress notification for a map change request.</summary>
@@ -87,7 +88,22 @@ public sealed class MapChangeProgressEventArgs : EventArgs
 
 /// <summary>Current cancellable workflow. Pause remains until explicitly resumed or the map unloads.</summary>
 public sealed record MapChangeState(bool IsPaused, string? PausedBy, MapInfo? PendingMap,
-    string? Source, DateTimeOffset? ScheduledAt, bool IsDownloading);
+    string? Source, DateTimeOffset? ScheduledAt, bool IsDownloading)
+{
+    /// <summary>The current request supersedes votes, reservations and normal map changes.</summary>
+    public bool IsForced { get; init; }
+}
+
+/// <summary>Choice for a specific search. Pass the original choice back on click.</summary>
+public sealed record MapChoice(MapInfo Map, bool Configured, ulong AuthorId = 0, string? PreviewUrl = null);
+
+public enum SearchStatus { Success, LocalOnly, Unavailable, Busy, Invalid }
+
+public sealed record MapSearchResult(SearchStatus Status, IReadOnlyList<MapChoice> Choices);
+
+public enum MapAddStatus { Added, DuplicateName, DuplicateId, Invalid, Busy, Failed }
+
+public sealed record MapAddResult(MapAddStatus Status, string Name, string Value);
 
 /// <summary>Shared map catalog and map-change service.</summary>
 public interface IMapManagerService
@@ -101,6 +117,21 @@ public interface IMapManagerService
     /// <summary>Returns the configured map catalog in configuration order.</summary>
     IReadOnlyList<MapInfo> GetMaps();
 
+    /// <summary>Append a configured Workshop map. Completion runs on the game thread.</summary>
+    void AddWorkshopMap(string name, string workshopId, Action<MapAddResult> completed);
+
+    /// <summary>Immediately issue host_workshop_map without changing the catalog. Callers authorize the operator.</summary>
+    MapChangeRequestResult ForceWorkshopChange(string workshopId, string source);
+
+    /// <summary>Compatibility API for configured maps only. Never contacts Steam.</summary>
+    void SearchMaps(string query, int playerId, Action<MapSearchResult> completed);
+
+    /// <summary>Resolve a HUD click against the live configured catalog.</summary>
+    MapInfo? SelectMap(MapChoice choice);
+
+    /// <summary>Look up a configured map by stable ID.</summary>
+    MapInfo? FindMap(string id);
+
     event EventHandler? MapChangeControlChanged;
 
     MapChangeState GetChangeState();
@@ -108,10 +139,13 @@ public interface IMapManagerService
     /// <summary>Schedules one cancellable change on the game thread. Delay is clamped to 0–300 seconds.</summary>
     MapChangeRequestResult ScheduleChange(string mapId, int delaySeconds, string source);
 
+    /// <summary>Immediately supersede any pending target, even during a pause. Callers must authorize the operator.</summary>
+    MapChangeRequestResult ForceChange(string mapId, string source);
+
     /// <summary>Cancel countdown or download-followed-by-change; a Steam download itself may finish.</summary>
     bool CancelPendingChange();
 
-    /// <summary>Pause cancels pending work and rejects further requests; resume does not revive old work.</summary>
+    /// <summary>Pause cancels pending work and blocks ordinary requests. Resume does not revive old work.</summary>
     void SetChangesPaused(bool paused, string actor);
 
     /// <summary>Requests a map change using an ID returned by <see cref="GetMaps"/>.</summary>

@@ -37,14 +37,14 @@ public partial class Sws2Cs2MapManager : BasePlugin
         var options = _provider.GetRequiredService<IOptionsMonitor<MapManagerSettings>>();
         var settings = options.CurrentValue;
         var configuredMaps = ConfiguredMapReader.ReadAvailable(_configPath, Core.Logger);
-        _maps = new MapManagerService(Core, settings, configuredMaps);
+        _maps = new MapManagerService(Core, settings, configuredMaps, _configPath);
         _settingsSubscription = options.OnChange(newSettings => Core.Scheduler.NextTick(() =>
         {
             var reloadedMaps = ConfiguredMapReader.ReadAvailable(_configPath, Core.Logger);
             _maps?.ApplySettings(newSettings, reloadedMaps);
             Core.Logger.LogInformation("[sws2-cs2mapmanager] Configuration reloaded");
         }));
-        Core.Logger.LogInformation("[sws2-cs2mapmanager] Plugin loaded (hotReload: {HotReload})", hotReload);
+        Core.Logger.LogInformation("[sws2-cs2mapmanager] Plugin loaded (Workshop: direct ID, hotReload: {HotReload})", hotReload);
     }
 
     public override void ConfigureSharedInterface(IInterfaceManager interfaceManager)

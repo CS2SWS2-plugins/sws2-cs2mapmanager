@@ -8,17 +8,22 @@ internal sealed class MapChangeGate
     public MapChangeState State { get; private set; } = new(false, null, null, null, null, false);
     private Guid? _request;
 
-    public MapChangeRequestStatus Begin(MapInfo map, int delaySeconds, string source, out Guid request)
+    public MapChangeRequestStatus Begin(MapInfo map, int delaySeconds, string source, out Guid request, bool force = false)
     {
         request = Guid.Empty;
-        if (State.IsPaused) return MapChangeRequestStatus.Paused;
+        if (State.IsPaused && !force) return MapChangeRequestStatus.Paused;
         if (_request.HasValue) return MapChangeRequestStatus.Busy;
         _request = request = Guid.NewGuid();
-        State = State with { PendingMap = map, Source = source, ScheduledAt = DateTimeOffset.UtcNow.AddSeconds(delaySeconds), IsDownloading = false };
+        State = State with { PendingMap = map, Source = source, ScheduledAt = DateTimeOffset.UtcNow.AddSeconds(delaySeconds), IsDownloading = false, IsForced = force };
         return MapChangeRequestStatus.Scheduled;
     }
 
-    public bool IsCurrent(Guid request) => !State.IsPaused && _request == request;
+    public bool IsCurrent(Guid request) => _request == request && (!State.IsPaused || State.IsForced);
+
+    public void TakeOverDownload(string source)
+    {
+        State = State with { Source = source, IsForced = true };
+    }
 
     public void Downloading(Guid request)
     {
@@ -29,7 +34,7 @@ internal sealed class MapChangeGate
     {
         var map = State.PendingMap;
         _request = null;
-        State = State with { PendingMap = null, Source = null, ScheduledAt = null, IsDownloading = false };
+        State = State with { PendingMap = null, Source = null, ScheduledAt = null, IsDownloading = false, IsForced = false };
         return map;
     }
 
@@ -37,7 +42,7 @@ internal sealed class MapChangeGate
 
     public MapInfo? Pause(bool paused, string actor)
     {
-        var cancelled = Cancel();
+        var cancelled = paused ? Cancel() : null;
         State = State with { IsPaused = paused, PausedBy = paused ? actor : null };
         return cancelled;
     }

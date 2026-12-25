@@ -47,7 +47,7 @@ public sealed class ConfiguredMap
 }
 
 /// <summary>Reads both the compact map-name-to-Workshop-ID object and legacy map arrays.</summary>
-public static class ConfiguredMapReader
+public static partial class ConfiguredMapReader
 {
     private const string PluginSection = "sws2-cs2mapmanager";
 
@@ -69,64 +69,69 @@ public static class ConfiguredMapReader
                 return [];
             }
 
-            var result = new List<ConfiguredMap?>();
-            if (available.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var entry in available.EnumerateObject())
-                {
-                    if (entry.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
-                    {
-                        var value = entry.Value.ToString().Trim();
-                        if (value.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            result.Add(new ConfiguredMap { Name = entry.Name, MapName = value[6..] });
-                        }
-                        else
-                        {
-                            result.Add(new ConfiguredMap { Name = entry.Name, WorkshopId = value });
-                        }
-                    }
-                    else if (entry.Value.ValueKind == JsonValueKind.Object
-                        && TryReadMap(entry.Value, entry.Name, out var configured))
-                    {
-                        result.Add(configured);
-                    }
-                    else
-                    {
-                        logger.LogWarning(
-                            "[sws2-cs2mapmanager] Ignoring invalid Available entry '{MapName}'",
-                            entry.Name);
-                    }
-                }
-
-                return result;
-            }
-
-            if (available.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var entry in available.EnumerateArray())
-                {
-                    if (entry.ValueKind == JsonValueKind.Object && TryReadMap(entry, null, out var configured))
-                    {
-                        result.Add(configured);
-                    }
-                    else
-                    {
-                        logger.LogWarning("[sws2-cs2mapmanager] Ignoring invalid legacy Available entry");
-                    }
-                }
-
-                return result;
-            }
-
-            logger.LogWarning("[sws2-cs2mapmanager] Maps.Available must be an object or an array");
-            return [];
+            return ReadEntries(available, logger);
         }
         catch (Exception exception)
         {
             logger.LogError(exception, "[sws2-cs2mapmanager] Failed to read the map catalog configuration");
             return [];
         }
+    }
+
+    private static List<ConfiguredMap?> ReadEntries(JsonElement available, ILogger logger)
+    {
+        var result = new List<ConfiguredMap?>();
+        if (available.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var entry in available.EnumerateObject())
+            {
+                if (entry.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+                {
+                    var value = entry.Value.ToString().Trim();
+                    if (value.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.Add(new ConfiguredMap { Name = entry.Name, MapName = value[6..] });
+                    }
+                    else
+                    {
+                        result.Add(new ConfiguredMap { Name = entry.Name, WorkshopId = value });
+                    }
+                }
+                else if (entry.Value.ValueKind == JsonValueKind.Object
+                    && TryReadMap(entry.Value, entry.Name, out var configured))
+                {
+                    result.Add(configured);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "[sws2-cs2mapmanager] Ignoring invalid Available entry '{MapName}'",
+                        entry.Name);
+                }
+            }
+
+            return result;
+        }
+
+        if (available.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in available.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.Object && TryReadMap(entry, null, out var configured))
+                {
+                    result.Add(configured);
+                }
+                else
+                {
+                    logger.LogWarning("[sws2-cs2mapmanager] Ignoring invalid legacy Available entry");
+                }
+            }
+
+            return result;
+        }
+
+        logger.LogWarning("[sws2-cs2mapmanager] Maps.Available must be an object or an array");
+        return [];
     }
 
     private static bool TryReadMap(JsonElement element, string? fallbackName, out ConfiguredMap configured)

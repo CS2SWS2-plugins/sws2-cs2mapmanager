@@ -2,6 +2,7 @@ using SwiftlyS2.Shared;
 using Sws2Cs2MapManager.Configuration;
 using Sws2Cs2MapManager.Contracts;
 using Sws2Cs2MapManager.Services;
+using Sws2Cs2MapManager.Shared;
 
 var checks = 0;
 var core = new FakeCore();
@@ -117,6 +118,81 @@ delayed.ScheduleChange("map:de_dust2", 3, "admin");
 Check(delayedCore.Scheduler.Work[0].Seconds == 3, "Administrator countdown can independently remain three seconds");
 delayedCore.Scheduler.RunNext();
 Check(delayedCore.Engine.Commands.Last() == "changelevel de_dust2", "Installed administrator map switches at its countdown deadline");
+var forceCore = new FakeCore();
+using var force = new MapManagerService(forceCore, new MapManagerSettings(),
+    [new ConfiguredMap { WorkshopId = "789" }, new ConfiguredMap { MapName = "de_dust2" }]);
+force.ScheduleChange("workshop:789", 0, "rtv");
+var existing = forceCore.Scheduler.Work.Single().Token;
+var noticed = false;
+force.MapChangeControlChanged += (_, _) =>
+{
+    if (force.GetChangeState() is { IsForced: true, Source: "admin:123" }) noticed = true;
+};
+Check(force.ForceChange("missing", "admin:123").Status == MapChangeRequestStatus.MapNotFound
+    && !noticed && !existing.IsCancellationRequested, "Unknown force target leaves existing requests intact");
+Check(force.ForceChange("workshop:789", "admin:123").Status == MapChangeRequestStatus.DownloadAlreadyPending
+    && noticed && !existing.IsCancellationRequested && forceCore.Engine.Commands.Count == 1,
+    "Same-map takeover notifies RTV, transfers ownership and keeps the download");
+Check(force.RequestChange("map:de_dust2").Status == MapChangeRequestStatus.Busy,
+    "An ordinary request cannot replace a forced download");
+force.SetChangesPaused(true, "Owner");
+forceCore.Scheduler.Work.Clear();
+Check(force.ForceChange("workshop:789", "admin:123").Status == MapChangeRequestStatus.DownloadStarted
+    && force.RequestChange("map:de_dust2").Status == MapChangeRequestStatus.Paused,
+    "Only forced changes can start during a pause");
+forceCore.Event.Downloaded("789");
+forceCore.Scheduler.RunNext();
+forceCore.Scheduler.RunNext();
+Check(forceCore.Engine.Commands.Last() == "host_workshop_map 789"
+    && force.GetChangeState() is { IsPaused: true, IsForced: false, PendingMap: null },
+    "Forced completion preserves pause until map unload");
+force.ForceChange("workshop:789", "admin:123");
+force.SetChangesPaused(false, "Owner");
+Check(force.GetChangeState() is { IsForced: true, IsPaused: false, IsDownloading: true },
+    "Resuming ordinary requests does not cancel an ongoing forced download");
+forceCore.Event.Unload();
+Check(force.GetChangeState() is { IsForced: false, PendingMap: null }, "Unloading invalidates the forced request");
+var directCore = new FakeCore();
+using var direct = new MapManagerService(directCore, new MapManagerSettings(),
+    [new ConfiguredMap { Name = "KZ_Test", WorkshopId = "100", CkzNubTier = 3 },
+     new ConfiguredMap { Name = "kz_test", MapName = "kz_test" }]);
+var catalog = direct.GetMaps();
+MapSearchResult Catalog(string text) => MapCommandSearch.Find(direct.GetMaps(), text);
+Check(Catalog("KZ_t").Choices.Count == 2 && Catalog("zd").Choices.Count == 0,
+    "Ordinary commands search configured maps only");
+var configuredChoice = Catalog("workshop:00100").Choices.Single();
+Check(configuredChoice.Configured && direct.SelectMap(configuredChoice)?.CkzNubTier == 3 &&
+    Catalog("100").Choices.Single().Map == configuredChoice.Map && Catalog("10").Choices.Count == 0,
+    "A configured Workshop map remains available by exact ID");
+Check(Catalog("0").Status == SearchStatus.Invalid && Catalog("18446744073709551616").Status == SearchStatus.Invalid &&
+    Catalog("bad\nname").Status == SearchStatus.Invalid, "Invalid catalog input is rejected");
+direct.ScheduleChange("workshop:100", 6, "rtv");
+foreach (var value in new[] { "0", "00", "1;quit", "1\n", "12 34", "-1", "+1", "18446744073709551616", "18446744073709551615", "１２" })
+    Check(direct.ForceWorkshopChange(value, "admin").Status == MapChangeRequestStatus.InvalidMap &&
+        direct.GetChangeState().Source == "rtv" && directCore.Engine.Commands.Count == 0, $"Reject ID '{value}' before taking over");
+var forced = 0;
+var issued = 0;
+direct.MapChangeControlChanged += (_, _) => { if (direct.GetChangeState().IsForced) forced++; };
+direct.MapChangeProgressed += (_, e) => { if (e.Progress == MapChangeProgress.WorkshopCommandIssued) issued++; };
+Check(direct.ForceWorkshopChange("003798986356", "admin").Status == MapChangeRequestStatus.ChangeStarted
+    && forced == 1 && issued == 1 && directCore.Engine.Commands.Single() == "host_workshop_map 3798986356",
+    "Unlisted direct ID immediately notifies RTV, then issues only the engine command");
+directCore.Scheduler.RunNext(ignoreCancellation: true);
+Check(directCore.Engine.Commands.Count == 1 && ReferenceEquals(catalog, direct.GetMaps()) &&
+    direct.FindMap("workshop:3798986356") is null && Catalog("3798986356").Choices.Count == 0,
+    "Direct ID never registers a temporary or permanent entry and disarms a stale countdown");
+direct.RequestChange("workshop:100");
+direct.ForceWorkshopChange("100", "admin");
+directCore.Event.Downloaded("100");
+directCore.Scheduler.RunNext(ignoreCancellation: true);
+Check(directCore.Engine.Commands.SequenceEqual(["host_workshop_map 3798986356", "mm_download_addon 100", "host_workshop_map 100"])
+    && direct.GetChangeState().PendingMap == null && issued == 2, "Listed direct ID bypasses a pending download for the same map");
+direct.SetChangesPaused(true, "Owner");
+Check(direct.ForceWorkshopChange("3636272568", "admin").Status == MapChangeRequestStatus.ChangeStarted &&
+    direct.GetChangeState().IsPaused, "Direct ID overrides pause without lifting it");
+direct.ApplySettings(new(), []);
+Check(direct.SelectMap(configuredChoice) is null, "Reload invalidates previously selected configured maps");
+WorkshopEditChecks.Run(Check);
 Console.WriteLine($"Passed {checks} shared map change checks.");
 void Check(bool condition, string message)
 {

@@ -4,8 +4,12 @@ using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.FileSystem;
 using Sws2Cs2MapManager.Configuration;
 using Sws2Cs2MapManager.Contracts;
+using Sws2Cs2MapManager.Shared;
 
 namespace Sws2Cs2MapManager.Services;
+
+internal sealed record MapCatalog(MapManagerSettings Settings, IReadOnlyDictionary<string, MapInfo> ById,
+    IReadOnlyList<MapInfo> Ordered);
 
 /// <summary>Owns the configured map catalog and coordinates map changes.</summary>
 internal sealed class MapManagerService : IMapManagerService, IDisposable
@@ -15,11 +19,10 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
     private readonly ISwiftlyCore _core;
     private readonly ILogger _logger;
     private readonly object _sync = new();
-    private readonly Dictionary<string, MapInfo> _maps = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<MapInfo> _mapOrder = [];
+    private MapCatalog _catalog;
 
-    private MapManagerSettings _settings;
-    private IReadOnlyList<ConfiguredMap?> _configuredMaps;
+    private readonly string? _configPath;
+    private bool _writing;
     private PendingWorkshopChange? _pendingWorkshopChange;
     private CancellationTokenSource? _pendingCheck;
     private bool _disposed;
@@ -29,13 +32,13 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
     public MapManagerService(
         ISwiftlyCore core,
         MapManagerSettings settings,
-        IReadOnlyList<ConfiguredMap?> configuredMaps)
+        IReadOnlyList<ConfiguredMap?> configuredMaps,
+        string? configPath = null)
     {
+        _configPath = configPath;
         _core = core;
         _logger = core.Logger;
-        _settings = settings;
-        _configuredMaps = configuredMaps;
-        RebuildMapCatalog();
+        _catalog = BuildCatalog(settings, configuredMaps);
         _core.Event.OnMapUnload += OnMapUnload;
         _core.Event.OnConsoleOutput += OnConsoleOutput;
     }
@@ -46,9 +49,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
     {
         lock (_sync)
         {
-            _settings = settings;
-            _configuredMaps = configuredMaps;
-            RebuildMapCatalogLocked();
+            _catalog = BuildCatalog(settings, configuredMaps);
         }
     }
 
@@ -56,9 +57,90 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
     {
         lock (_sync)
         {
-            return _mapOrder.ToArray();
+            return _catalog.Ordered;
         }
     }
+
+    public void SearchMaps(string query, int playerId, Action<MapSearchResult> completed) =>
+        completed(MapCommandSearch.Find(GetMaps(), query));
+
+    public MapInfo? SelectMap(MapChoice choice) => FindMap(choice.Map.Id);
+
+    public void AddWorkshopMap(string name, string workshopId, Action<MapAddResult> completed)
+    {
+        name = name.Trim();
+        if (!WorkshopInput.ValidName(name) || !WorkshopInput.TryNormalizeId(workshopId, out var id))
+        {
+            completed(new(MapAddStatus.Invalid, name, workshopId));
+            return;
+        }
+        MapCatalog snapshot;
+        lock (_sync)
+        {
+            snapshot = _catalog;
+            if (_disposed || _configPath is null || _writing)
+            {
+                completed(new(_writing ? MapAddStatus.Busy : MapAddStatus.Failed, name, id));
+                return;
+            }
+            _writing = true;
+        }
+
+        // Serialize edits. Never hold the game-thread state lock during filesystem I/O.
+        _ = Task.Run(() =>
+        {
+            MapAddResult result;
+            IReadOnlyList<ConfiguredMap?>? updated = null;
+            try
+            {
+                result = ConfiguredMapReader.AppendWorkshop(_configPath, name, id, _logger, out updated);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not append {Map} to {Path}", name, _configPath);
+                result = new(MapAddStatus.Failed, name, id);
+            }
+            lock (_sync)
+            {
+                if (_disposed) return;
+            }
+            try { _core.Scheduler.NextTick(Publish); }
+            catch (Exception ex)
+            {
+                lock (_sync) _writing = false;
+                _logger.LogError(ex, "Could not schedule the map edit result for {Map} ({Status})", name, result.Status);
+            }
+
+            void Publish()
+            {
+                lock (_sync)
+                {
+                    _writing = false;
+                    if (_disposed) return;
+                    // The file watcher can run before or after this callback.
+                    if (result.Status == MapAddStatus.Added && updated is not null)
+                    {
+                        if (ReferenceEquals(snapshot, _catalog))
+                            _catalog = BuildCatalog(_catalog.Settings, updated);
+                        else if (!_catalog.ById.ContainsKey("workshop:" + id))
+                            _catalog = BuildCatalog(_catalog.Settings, ConfiguredMapReader.ReadAvailable(_configPath, _logger));
+                    }
+                }
+                completed(result);
+            }
+        });
+    }
+
+    public MapInfo? FindMap(string id)
+    {
+        lock (_sync)
+        {
+            if (_disposed) return null;
+            return FindMapLocked(id);
+        }
+    }
+
+    private MapInfo? FindMapLocked(string id) => _catalog.ById.GetValueOrDefault(id);
 
     public event EventHandler? MapChangeControlChanged;
 
@@ -70,8 +152,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         lock (_sync)
         {
             cancelled = _gate.Cancel();
-            _changeTimer?.Cancel(); _changeTimer = null;
-            ClearPendingWorkshopChange();
+            CancelTimersLocked();
         }
         if (cancelled is not null) RaiseProgress(cancelled, MapChangeProgress.Cancelled);
         RaiseControlChanged();
@@ -84,8 +165,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         {
             if (_gate.State.IsPaused == paused) return;
             var cancelled = _gate.Pause(paused, actor);
-            _changeTimer?.Cancel(); _changeTimer = null;
-            ClearPendingWorkshopChange();
+            if (paused) CancelTimersLocked();
             if (cancelled is not null) RaiseProgress(cancelled, MapChangeProgress.Cancelled);
         }
         _logger.LogInformation("[sws2-cs2mapmanager] Map changes paused={Paused} by {Actor}", paused, actor);
@@ -94,6 +174,49 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
 
     public MapChangeRequestResult RequestChange(string mapId) => ScheduleChange(mapId, 0, "plugin");
 
+    public MapChangeRequestResult ForceChange(string mapId, string source)
+    {
+        lock (_sync)
+        {
+            if (_disposed) return new(MapChangeRequestStatus.Failed, Error: "Map manager is unloading.");
+            if (FindMapLocked(mapId?.Trim() ?? "") is not { } target) return new(MapChangeRequestStatus.MapNotFound);
+
+            // Reuse the existing poller and completion notification when only the owner changes.
+            if (_pendingWorkshopChange is { } download
+                && download.Map.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _gate.TakeOverDownload(source);
+                RaiseControlChanged();
+                return new(MapChangeRequestStatus.DownloadAlreadyPending, target);
+            }
+
+            return ExecuteScheduled(ClaimForcedChange(target, source));
+        }
+    }
+
+    public MapChangeRequestResult ForceWorkshopChange(string workshopId, string source)
+    {
+        if (!WorkshopInput.TryNormalizeId(workshopId, out var id)) return new(MapChangeRequestStatus.InvalidMap);
+        lock (_sync)
+        {
+            if (_disposed) return new(MapChangeRequestStatus.Failed, Error: "Map manager is unloading.");
+            var key = $"workshop:{id}";
+            var map = FindMapLocked(key) ?? new MapInfo(key, $"Workshop {id}", MapKind.Workshop, id);
+            var request = ClaimForcedChange(map, source);
+            return IssueMapChange(map, $"host_workshop_map {id}", request, MapChangeProgress.WorkshopCommandIssued);
+        }
+    }
+
+    private Guid ClaimForcedChange(MapInfo target, string source)
+    {
+        var oldTarget = _gate.Cancel();
+        CancelTimersLocked();
+        _gate.Begin(target, 0, source, out var request, force: true);
+        if (oldTarget is not null) RaiseProgress(oldTarget, MapChangeProgress.Cancelled);
+        RaiseControlChanged();
+        return request;
+    }
+
     public MapChangeRequestResult ScheduleChange(string mapId, int delaySeconds, string source)
     {
         MapInfo? map;
@@ -101,7 +224,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         lock (_sync)
         {
             if (_disposed) return new(MapChangeRequestStatus.Failed, Error: "Map manager is unloading.");
-            if (!_maps.TryGetValue(mapId?.Trim() ?? "", out map)) return new(MapChangeRequestStatus.MapNotFound);
+            if ((map = FindMapLocked(mapId?.Trim() ?? "")) is null) return new(MapChangeRequestStatus.MapNotFound);
             var status = _gate.Begin(map, Math.Clamp(delaySeconds, 0, 300), source, out request);
             if (status != MapChangeRequestStatus.Scheduled) return new(status, map);
             if (delaySeconds > 0)
@@ -160,7 +283,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         int downloadTimeout;
         lock (_sync)
         {
-            if (!_maps.TryGetValue(mapId.Trim(), out map))
+            if ((map = FindMapLocked(mapId.Trim())) is null)
             {
                 return new MapChangeRequestResult(MapChangeRequestStatus.MapNotFound);
             }
@@ -174,8 +297,8 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
                     _pendingWorkshopChange.Map);
             }
 
-            downloadCommand = _settings.Maps.WorkshopDownloadCommand?.Trim() ?? string.Empty;
-            downloadTimeout = Math.Clamp(_settings.Maps.WorkshopDownloadTimeoutSeconds, 30, 3600);
+            downloadCommand = _catalog.Settings.Maps.WorkshopDownloadCommand?.Trim() ?? string.Empty;
+            downloadTimeout = Math.Clamp(_catalog.Settings.Maps.WorkshopDownloadTimeoutSeconds, 30, 3600);
         }
 
         if (map.Kind == MapKind.Local)
@@ -247,11 +370,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
 
             _disposed = true;
             _gate.Cancel();
-            _changeTimer?.Cancel();
-            _changeTimer = null;
-            _pendingCheck?.Cancel();
-            _pendingCheck = null;
-            _pendingWorkshopChange = null;
+            CancelTimersLocked();
         }
 
         _core.Event.OnMapUnload -= OnMapUnload;
@@ -260,19 +379,12 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         MapChangeControlChanged = null;
     }
 
-    private void RebuildMapCatalog()
+    // Publish a new snapshot on reload. Existing menus can safely retain the previous order.
+    private MapCatalog BuildCatalog(MapManagerSettings settings, IReadOnlyList<ConfiguredMap?> configuredMaps)
     {
-        lock (_sync)
-        {
-            RebuildMapCatalogLocked();
-        }
-    }
-
-    private void RebuildMapCatalogLocked()
-    {
-        _maps.Clear();
-        _mapOrder.Clear();
-        foreach (var configured in _configuredMaps)
+        var maps = new Dictionary<string, MapInfo>(configuredMaps.Count, StringComparer.OrdinalIgnoreCase);
+        var order = new List<MapInfo>(configuredMaps.Count);
+        foreach (var configured in configuredMaps)
         {
             if (configured is null)
             {
@@ -333,20 +445,18 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
                 VnlNubTier = configured.VnlNubTier is > 0 ? configured.VnlNubTier : null,
                 VnlProTier = configured.VnlProTier is > 0 ? configured.VnlProTier : null
             };
-            if (!_maps.TryAdd(map.Id, map))
+            if (!maps.TryAdd(map.Id, map))
             {
                 _logger.LogWarning("[sws2-cs2mapmanager] Ignoring duplicate map entry '{MapId}'", map.Id);
             }
             else
             {
-                _mapOrder.Add(map);
+                order.Add(map);
             }
         }
 
-        _logger.LogInformation(
-            "[sws2-cs2mapmanager] Loaded {Count} map(s): {Maps}",
-            _maps.Count,
-            string.Join(", ", _mapOrder.Select(map => $"{map.Name} ({map.Value})")));
+        _logger.LogInformation("[sws2-cs2mapmanager] Loaded {Count} map(s)", maps.Count);
+        return new(settings, maps, order.AsReadOnly());
     }
 
     private static bool IsSafeMapName(string mapName)
@@ -427,7 +537,8 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         }
     }
 
-    private MapChangeRequestResult IssueMapChange(MapInfo map, string command, Guid request)
+    private MapChangeRequestResult IssueMapChange(MapInfo map, string command, Guid request,
+        MapChangeProgress progress = MapChangeProgress.ChangeIssued)
     {
         try
         {
@@ -438,7 +549,7 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
                 "[sws2-cs2mapmanager] Issued map change to {MapName} ({MapId})",
                 map.Name,
                 map.Id);
-            RaiseProgress(map, MapChangeProgress.ChangeIssued);
+            RaiseProgress(map, progress);
             return new MapChangeRequestResult(MapChangeRequestStatus.ChangeStarted, map);
         }
         catch (Exception exception)
@@ -538,13 +649,12 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
                 }
 
                 _pendingWorkshopChange = null;
+                _gate.Finish(pending.Request);
+                Fail(
+                    pending.Map,
+                    MapChangeRequestStatus.Failed,
+                    $"Workshop download timed out after {pending.TimeoutSeconds} seconds.");
             }
-
-            _gate.Finish(pending.Request);
-            Fail(
-                pending.Map,
-                MapChangeRequestStatus.Failed,
-                $"Workshop download timed out after {pending.TimeoutSeconds} seconds.");
             return;
         }
 
@@ -559,12 +669,10 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
         PendingWorkshopChange? cancelled;
         lock (_sync)
         {
+            _gate.Cancel();
             _gate.Pause(false, "map unload");
-            _changeTimer?.Cancel(); _changeTimer = null;
             cancelled = _pendingWorkshopChange;
-            _pendingWorkshopChange = null;
-            _pendingCheck?.Cancel();
-            _pendingCheck = null;
+            CancelTimersLocked();
         }
 
         if (cancelled is not null)
@@ -604,6 +712,13 @@ internal sealed class MapManagerService : IMapManagerService, IDisposable
             "[sws2-cs2mapmanager] MultiAddonManager reported Workshop addon {WorkshopId} as downloaded",
             pending.Map.Value);
         _core.Scheduler.NextTick(() => CheckPendingWorkshopChange(force: true, expected: pending.Request));
+    }
+
+    private void CancelTimersLocked()
+    {
+        _changeTimer?.Cancel();
+        _changeTimer = null;
+        ClearPendingWorkshopChange();
     }
 
     private void ClearPendingWorkshopChange()

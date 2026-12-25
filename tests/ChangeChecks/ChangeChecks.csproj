@@ -3,8 +3,10 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../contracts/Sws2Cs2MapManager.Contracts.csproj" />
+    <Compile Include="../../shared/MapCommandSearch.cs" Link="MapCommandSearch.cs" />
     <Compile Include="../../src/Services/MapChangeGate.cs" Link="MapChangeGate.cs" />
     <Compile Include="../../src/Services/MapManagerService.cs" Link="MapManagerService.cs" />
     <Compile Include="../../src/Configuration/MapManagerSettings.cs" Link="MapManagerSettings.cs" />
+    <Compile Include="../../src/Configuration/ConfiguredMapWriter.cs" Link="ConfiguredMapWriter.cs" />
   </ItemGroup>
 </Project>
