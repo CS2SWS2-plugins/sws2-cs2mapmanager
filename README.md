@@ -22,21 +22,18 @@ SwiftlyS2 的共享地图目录与换图服务。管理员选图、玩家 `!yd` 
 3. 重启服务器，或在服务器控制台执行 `sw plugins load sws2-cs2mapmanager`。手动组合加载时，先加载本插件和 menus，再加载 admin / rockthevote。
 4. 编辑首次生成的 `csgo/addons/swiftlys2/configs/plugins/sws2-cs2mapmanager/config.jsonc`。本插件不提供玩家选图命令；安装 admin 使用 `!admin`，或安装 rockthevote 使用 `!yd` / `!rtv`。
 
-## 从创意工坊临时选图
+## 管理员工坊命令
 
-游戏内使用 `!yd 3798986356`、`!yd kz_func_detail` 或 `!map kz_func`。带参数的查询需要新版 menus HUD。即使配置目录为空也能搜索。名称查询合并已收录和 Steam 搜索结果，工坊 ID 相同的条目保留服务器名称和评级，同名不同 ID 可分别选择。数字按完整工坊 ID 查询。地图文件名与 Steam 标题可能不同，找不到时优先使用 ID。
+`!yd` 和 `!map` 只搜索 `Maps.Available`。通过 admin 插件注册的以下两条命令均要求 `sws2.admin.map`，也可从服务器控制台执行。两者不打开 HUD，不联网搜索名称或验证 ID 对应的条目。
 
-在 `sws2-cs2mapmanager` 节点可选设置以下字段，与 `Maps` 同级。旧配置无需补写。
-
-| 字段 | 默认值 | 说明 |
+| 聊天命令 | 服务器控制台 | 行为 |
 | --- | --- | --- |
-| `WorkshopSearchEnabled` | true | 关闭后仅在正式目录内选图 |
-| `WorkshopSearchCooldownSeconds` | 3 | 每个玩家新查询的间隔，0–60 秒 |
-| `WorkshopMaxSizeMB` | 1024 | 未收录工坊条目的大小上限，单位 MiB，范围 1–4096 |
+| `!addmap kz_angina 3636272568` | `sw_addmap kz_angina 3636272568` | 追加配置、刷新地图列表，不换图 |
+| `!wmap 3636272568` | `sw_wmap 3636272568` | 直接执行 `host_workshop_map 3636272568`，不修改列表 |
 
-查询通过服务器的 Steam UGC 会话执行。一次名称查询最多取 4 批共 200 个工坊条目，最多并发 4 个查询，10 秒超时。相同查询共用请求，成功缓存 10 分钟，空结果缓存 1 分钟。Steam 不可用时仍显示正式目录匹配。新增项目须属于 730、可访问、未封禁且为带 Cs2 与 Map 标签的社区文件。标签和大小仅用于筛选，无法保证第三方地图实际可玩。
+地图名可含空格，最后一个参数为十进制 ID。名称不区分大小写，ID 会去掉前导零。任一重复都会拒绝写入并提示已有记录。四项评级均写为 `null`。新条目在现有 JSONC 文件内追加，保留注释及旧评级，也支持旧数组。运行服务器的账户需要对配置目录有写权限。
 
-只在点击时登记临时地图。玩家预定等待 RTV 达标，管理员强制换图仍需 `sws2.admin.map`。临时项不写入配置、不进入普通列表或无预定选票，地图卸载、插件卸载或配置重载后清除。已下载文件由 Steam 和 MultiAddonManager 管理，清理临时记录不会删除磁盘文件。
+`!wmap` 对已收录和未收录的 ID 行为相同。插件先接管原有投票、倒计时及换图任务，再直接发送引擎命令。此命令跳过下文的 MultiAddonManager 下载等待流程。提交后无法用 `!cancelmap` 撤回，实际下载和加载由 CS2 处理。旧版名称搜索配置项不再生效。
 
 ## 地图目录配置
 
@@ -133,7 +130,7 @@ SwiftlyS2 的共享地图目录与换图服务。管理员选图、玩家 `!yd` 
 
 取消会清空 RTV 同意票及活跃选图面板，即使尚未创建换图倒计时也会通知 RTV。暂停还会拒绝新的普通换图。恢复不复活旧任务，玩家需要重新投票；RTV 保留预定地图。暂停在地图卸载、插件卸载或重启后重置。
 
-管理员使用 `!map <地图名称、片段或工坊 ID>` 并在 HUD 确认后，只需 `sws2.admin.map` 即可在暂停期间强制换图。命令清空预定和投票，替换旧倒计时和下载后的自动换图。同一张图正在下载时复用下载，连续执行时以最后一个有效目标为准。
+管理员使用 `!map` 选择已收录地图。在 HUD 确认后，只需 `sws2.admin.map` 即可在暂停期间强制换图。命令清空预定和投票，替换旧倒计时和下载后的自动换图。同一张图正在下载时复用下载，连续执行时以最后一个有效目标为准。
 
 一次只接受一个托管换图流程。取消能阻止倒计时或下载完成后的自动切换，不能撤回已经发给引擎的命令；Steam 下载本身也可能继续完成。原始控制台 `changelevel` / `host_workshop_map` 或绕过本服务的插件不在控制范围内。
 
@@ -168,9 +165,11 @@ SwiftlyS2 的共享地图目录与换图服务。管理员选图、玩家 `!yd` 
 
 | API | 用途 |
 | --- | --- |
-| `SearchMaps(query, playerId, completed)` | 在游戏线程发起搜索并接收回调 |
-| `SelectMap(choice)` | 点击时验证并登记当前选择 |
-| `FindMap(id)` | 查询正式目录或当前已选临时地图 |
+| `SearchMaps(query, playerId, completed)` | 仅查询配置文件中的地图 |
+| `SelectMap(choice)` | 点击时按 ID 复查配置目录 |
+| `FindMap(id)` | 查询配置目录 |
+| `AddWorkshopMap(name, workshopId, completed)` | 后台追加配置，游戏线程通知结果 |
+| `ForceWorkshopChange(workshopId, source)` | 接管原有任务并直接发送引擎命令 |
 | `GetMaps()` | 按配置顺序读取 `MapInfo`，包含稳定 `Id` 和四类可空评分 |
 | `ScheduleChange(mapId, delaySeconds, source)` | 在游戏线程创建可取消换图，延迟限制为 0–300 秒 |
 | `RequestChange(mapId)` | 立即请求；同样遵守暂停和忙碌状态 |

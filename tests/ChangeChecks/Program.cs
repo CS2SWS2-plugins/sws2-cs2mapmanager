@@ -2,6 +2,7 @@ using SwiftlyS2.Shared;
 using Sws2Cs2MapManager.Configuration;
 using Sws2Cs2MapManager.Contracts;
 using Sws2Cs2MapManager.Services;
+using Sws2Cs2MapManager.Shared;
 
 var checks = 0;
 var core = new FakeCore();
@@ -151,114 +152,50 @@ Check(force.GetChangeState() is { IsForced: true, IsPaused: false, IsDownloading
     "Resuming ordinary requests does not cancel an ongoing forced download");
 forceCore.Event.Unload();
 Check(force.GetChangeState() is { IsForced: false, PendingMap: null }, "Unloading invalidates the forced request");
-var searchCore = new FakeCore();
-var source = new FakeWorkshop();
-var config = new MapManagerSettings { WorkshopSearchCooldownSeconds = 0 };
-using var search = new MapManagerService(searchCore, config,
+var directCore = new FakeCore();
+using var direct = new MapManagerService(directCore, new MapManagerSettings(),
     [new ConfiguredMap { Name = "KZ_Test", WorkshopId = "100", CkzNubTier = 3 },
-     new ConfiguredMap { Name = "kz_test", MapName = "kz_test" }], source);
-MapSearchResult? first = null, second = null;
-search.SearchMaps("kz_test", 1, result => first = result);
-search.SearchMaps("KZ_TEST", 2, result => second = result);
-Check(first == null && source.Count == 1, "Exact local matches still query Steam and players share one request");
-var item = new WorkshopItem(100, "kz_test", 7642, "cover", 5000, 730, true, true, "Cs2, Map, Custom");
-source.Complete(Enumerable.Range(100, 22).Select(n => item with { Id = (ulong)n }).Append(item).ToArray());
-Check(first?.Choices.Count == 23 && second?.Choices.Count == 23 && first.Choices.Select(c => c.Map.Id).Distinct().Count() == 23,
-    "Same names with distinct IDs and local map retained, duplicates merged");
-Check(ReferenceEquals(first, second), "Concurrent listeners share one merged result");
-Check(first!.Choices[0] is { Configured: true, AuthorId: 7642, PreviewUrl: "cover", Map.CkzNubTier: 3 },
-    "Merged entry preserves configured rating and Workshop author and cover");
-search.SearchMaps("kz_test", 3, result => second = result);
-Check(source.Count == 1 && second?.Choices.Count == 23, "Repeated search hits shared cache");
-Check(ReferenceEquals(first, second) && first.Choices is IList<MapChoice> { IsReadOnly: true },
-    "Cached results are shared and cannot be edited by another listener");
-var originalCatalog = search.GetMaps();
-Check(ReferenceEquals(originalCatalog, search.GetMaps()) && originalCatalog is IList<MapInfo> { IsReadOnly: true },
-    "Read-only catalog is reused across menu opens");
-var pick = first.Choices[^1];
-Check(search.GetMaps().Count == 2 && search.FindMap(pick.Map.Id) == null && searchCore.Engine.Commands.Count == 0,
-    "Searching causes no registration, download, or map change");
-Check(search.SelectMap(pick with { Map = pick.Map with { Value = "123;quit" } }) == null,
-    "A forged map choice cannot become a temporary map");
-Check(search.SelectMap(pick) == pick.Map && search.FindMap(pick.Map.Id) == pick.Map && search.GetMaps().Count == 2,
-    "Selection stays outside the rotation");
-Check(search.ScheduleChange(pick.Map.Id, 5, "rtv").Status == MapChangeRequestStatus.Scheduled &&
-    searchCore.Engine.Commands.Count == 0, "A temporary reservation waits for the countdown");
-searchCore.Scheduler.RunNext();
-Check(searchCore.Engine.Commands.SequenceEqual(["mm_download_addon 121"]), "Download only the chosen ID after quorum");
-search.CancelPendingChange();
-searchCore.Event.Unload();
-Check(search.FindMap(pick.Map.Id) == null && search.SelectMap(pick) == null, "Unload invalidates old selections and pending choices");
-search.ApplySettings(config, []);
-Check(originalCatalog.Count == 2 && search.GetMaps().Count == 0,
-    "Reload replaces the catalog without altering an open menu's snapshot");
-search.SearchMaps("3798986356", 1, result => first = result);
-Check(source.Id == 3798986356, "ID above signed Int32 remains exact");
-source.Complete([item, item with { Id = 3798986356 }]);
-var only = first!.Choices.Single();
-Check(only.Map.Id == "workshop:3798986356" && search.GetMaps().Count == 0 && search.SelectMap(only) == only.Map,
-    "One result in an empty catalog is selectable by ID");
-Check(search.ForceChange(only.Map.Id, "admin:123").Status == MapChangeRequestStatus.DownloadStarted
-    && searchCore.Engine.Commands.Last() == "mm_download_addon 3798986356", "Forced change accepts a verified temporary selection");
-search.CancelPendingChange();
-search.SearchMaps("reject", 1, result => first = result);
-source.Complete([item with { AppId = 440 }, item with { Tags = "Map" }, item with { Tags = "Cs2,Weapon" },
-    item with { CommunityFile = false }, item with { Accessible = false }, item with { Bytes = 1073741825 }]);
-Check(first.Choices.Count == 0, "Reject other games, legacy items, non-maps, collections, inaccessible and oversized files");
-search.ApplySettings(config, [new ConfiguredMap { Name = "old_KZ_TEST", WorkshopId = "1234" }]);
-Check(search.SelectMap(only) is null, "Config reload invalidates old verified Workshop choices");
-var previousQueries = source.Count;
-search.SearchMaps("3798986356", 1, result => first = result);
-Check(source.Count == previousQueries + 1, "Config reload also invalidates the previous successful search");
-source.Complete([]);
-search.SearchMaps("z_te", 1, result => first = result);
-source.Complete(null);
-Check(first.Status == SearchStatus.Unavailable && first.Choices.Single().Map.Value == "1234",
-    "Offline search keeps configured partial matches");
-search.SearchMaps("0", 1, result => first = result);
-Check(first.Status == SearchStatus.Invalid, "Invalid ID is rejected");
-foreach (var invalid in new[] { "", "   ", "map\u0085name", "kz\nother", new string('a', 129), "18446744073709551616" })
-{
-    first = null;
-    search.SearchMaps(invalid, 1, result => first = result);
-    Check(first?.Status == SearchStatus.Invalid, "Bad name or overflowing ID is rejected before contacting Steam");
-}
-search.SearchMaps("late", 1, result => first = result);
-searchCore.Event.Unload();
-source.Complete([item]);
-Check(first?.Status == SearchStatus.Invalid, "Late response after map unload cannot repopulate the UI");
-config.WorkshopSearchCooldownSeconds = 3;
-search.SearchMaps("repeat", 1, result => first = result);
-search.SearchMaps("repeat", 1, result => second = result);
-search.SearchMaps("different", 1, result => first = result);
-Check(first?.Status == SearchStatus.Busy, "Cooldown blocks a second query from one player");
-source.Complete([item]);
-Check(first?.Status == SearchStatus.Busy && second!.Choices.Single().Map.Value == "100",
-    "Repeating a pending search delivers the newest listener");
-config.WorkshopSearchEnabled = false;
-search.ApplySettings(config, [new ConfiguredMap { MapName = "de_nuke" }]);
-var queriesBefore = source.Count;
-search.SearchMaps("NUKE", 1, result => first = result);
-Check(first?.Status == SearchStatus.LocalOnly && first.Choices.Single().Configured && source.Count == queriesBefore,
-    "Local-only mode keeps the picker without contacting Steam");
+     new ConfiguredMap { Name = "kz_test", MapName = "kz_test" }]);
+var catalog = direct.GetMaps();
+MapSearchResult Catalog(string text) => MapCommandSearch.Find(direct.GetMaps(), text);
+Check(Catalog("KZ_t").Choices.Count == 2 && Catalog("zd").Choices.Count == 0,
+    "Ordinary commands search configured maps only");
+var configuredChoice = Catalog("workshop:00100").Choices.Single();
+Check(configuredChoice.Configured && direct.SelectMap(configuredChoice)?.CkzNubTier == 3 &&
+    Catalog("100").Choices.Single().Map == configuredChoice.Map && Catalog("10").Choices.Count == 0,
+    "A configured Workshop map remains available by exact ID");
+Check(Catalog("0").Status == SearchStatus.Invalid && Catalog("18446744073709551616").Status == SearchStatus.Invalid &&
+    Catalog("bad\nname").Status == SearchStatus.Invalid, "Invalid catalog input is rejected");
+direct.ScheduleChange("workshop:100", 6, "rtv");
+foreach (var value in new[] { "0", "00", "1;quit", "1\n", "12 34", "-1", "+1", "18446744073709551616", "18446744073709551615", "１２" })
+    Check(direct.ForceWorkshopChange(value, "admin").Status == MapChangeRequestStatus.InvalidMap &&
+        direct.GetChangeState().Source == "rtv" && directCore.Engine.Commands.Count == 0, $"Reject ID '{value}' before taking over");
+var forced = 0;
+var issued = 0;
+direct.MapChangeControlChanged += (_, _) => { if (direct.GetChangeState().IsForced) forced++; };
+direct.MapChangeProgressed += (_, e) => { if (e.Progress == MapChangeProgress.WorkshopCommandIssued) issued++; };
+Check(direct.ForceWorkshopChange("003798986356", "admin").Status == MapChangeRequestStatus.ChangeStarted
+    && forced == 1 && issued == 1 && directCore.Engine.Commands.Single() == "host_workshop_map 3798986356",
+    "Unlisted direct ID immediately notifies RTV, then issues only the engine command");
+directCore.Scheduler.RunNext(ignoreCancellation: true);
+Check(directCore.Engine.Commands.Count == 1 && ReferenceEquals(catalog, direct.GetMaps()) &&
+    direct.FindMap("workshop:3798986356") is null && Catalog("3798986356").Choices.Count == 0,
+    "Direct ID never registers a temporary or permanent entry and disarms a stale countdown");
+direct.RequestChange("workshop:100");
+direct.ForceWorkshopChange("100", "admin");
+directCore.Event.Downloaded("100");
+directCore.Scheduler.RunNext(ignoreCancellation: true);
+Check(directCore.Engine.Commands.SequenceEqual(["host_workshop_map 3798986356", "mm_download_addon 100", "host_workshop_map 100"])
+    && direct.GetChangeState().PendingMap == null && issued == 2, "Listed direct ID bypasses a pending download for the same map");
+direct.SetChangesPaused(true, "Owner");
+Check(direct.ForceWorkshopChange("3636272568", "admin").Status == MapChangeRequestStatus.ChangeStarted &&
+    direct.GetChangeState().IsPaused, "Direct ID overrides pause without lifting it");
+direct.ApplySettings(new(), []);
+Check(direct.SelectMap(configuredChoice) is null, "Reload invalidates previously selected configured maps");
+WorkshopEditChecks.Run(Check);
 Console.WriteLine($"Passed {checks} shared map change checks.");
 void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
     checks++; Console.WriteLine("PASS: " + message);
-}
-
-sealed class FakeWorkshop : IWorkshopSource, IDisposable
-{
-    public int Count;
-    public ulong? Id;
-    public Action<IReadOnlyList<WorkshopItem>?> Complete = null!;
-    public IDisposable Query(string text, ulong? id, Action<IReadOnlyList<WorkshopItem>?> complete)
-    {
-        Count++;
-        Id = id;
-        Complete = complete;
-        return this;
-    }
-    public void Dispose() { }
 }

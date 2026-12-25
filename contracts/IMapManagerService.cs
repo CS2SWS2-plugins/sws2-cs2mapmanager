@@ -57,7 +57,8 @@ public enum MapChangeProgress
     ChangeIssued,
     Failed,
     CountdownStarted,
-    Cancelled
+    Cancelled,
+    WorkshopCommandIssued
 }
 
 /// <summary>Progress notification for a map change request.</summary>
@@ -100,6 +101,10 @@ public enum SearchStatus { Success, LocalOnly, Unavailable, Busy, Invalid }
 
 public sealed record MapSearchResult(SearchStatus Status, IReadOnlyList<MapChoice> Choices);
 
+public enum MapAddStatus { Added, DuplicateName, DuplicateId, Invalid, Busy, Failed }
+
+public sealed record MapAddResult(MapAddStatus Status, string Name, string Value);
+
 /// <summary>Shared map catalog and map-change service.</summary>
 public interface IMapManagerService
 {
@@ -112,13 +117,19 @@ public interface IMapManagerService
     /// <summary>Returns the configured map catalog in configuration order.</summary>
     IReadOnlyList<MapInfo> GetMaps();
 
-    /// <summary>Start on the game thread. Completion also runs there, including cache hits.</summary>
+    /// <summary>Append a configured Workshop map. Completion runs on the game thread.</summary>
+    void AddWorkshopMap(string name, string workshopId, Action<MapAddResult> completed);
+
+    /// <summary>Immediately issue host_workshop_map without changing the catalog. Callers authorize the operator.</summary>
+    MapChangeRequestResult ForceWorkshopChange(string workshopId, string source);
+
+    /// <summary>Compatibility API for configured maps only. Never contacts Steam.</summary>
     void SearchMaps(string query, int playerId, Action<MapSearchResult> completed);
 
-    /// <summary>Resolve a HUD click and admit a verified temporary entry for this map only.</summary>
+    /// <summary>Resolve a HUD click against the live configured catalog.</summary>
     MapInfo? SelectMap(MapChoice choice);
 
-    /// <summary>Look up a configured or selected temporary map, without adding it to the rotation.</summary>
+    /// <summary>Look up a configured map by stable ID.</summary>
     MapInfo? FindMap(string id);
 
     event EventHandler? MapChangeControlChanged;

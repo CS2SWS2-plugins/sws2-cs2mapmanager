@@ -23,7 +23,7 @@ namespace SwiftlyS2.Shared
     }
     public sealed class FakeCore : ISwiftlyCore
     {
-        public ILogger Logger => NullLogger.Instance;
+        public ILogger Logger { get; init; } = NullLogger.Instance;
         public FakeEngine Engine { get; } = new();
         public FakeScheduler Scheduler { get; } = new();
         public FakeEvents Event { get; } = new();
@@ -59,7 +59,12 @@ namespace SwiftlyS2.Shared
             if (ThrowOnSchedule) throw new InvalidOperationException("Scheduler unavailable");
             var token = new CancellationTokenSource(); Work.Add((action, token, seconds)); return token;
         }
-        public void NextTick(Action action) => DelayBySeconds(0, action);
+        public Action<Action>? Dispatch { get; set; }
+        public void NextTick(Action action)
+        {
+            if (Dispatch is { } dispatch) dispatch(action);
+            else DelayBySeconds(0, action);
+        }
         // Force stale callbacks too: cancellation checks must also work by request identity.
         public void RunNext(bool ignoreCancellation = false)
         {
